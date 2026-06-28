@@ -1,0 +1,56 @@
+name: live-poll
+
+# 60-second polling of the SuperSurvivor stats endpoint during NFL game
+# windows. Lives in a PUBLIC repo so GitHub Actions minutes are unlimited.
+# GitHub's cron minimum is 5 min, so each scheduled run loops internally,
+# curling once a minute for ~an hour. Hourly triggers keep coverage continuous.
+on:
+  schedule:
+    - cron: '0 13-23 * * 0'  # Sun afternoon → evening (UTC; covers EDT+EST)
+    - cron: '0 0-4 * * 1'    # Sun Night Football tail
+    - cron: '0 0-4 * * 2'    # Mon Night Football
+    - cron: '0 17-23 * * 4'  # Thu holiday games + TNF kickoff
+    - cron: '0 0-4 * * 5'    # Thu Night Football tail
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'Minutes to loop'
+        default: '59'
+      season:
+        description: 'Season override (testing)'
+        required: false
+      week:
+        description: 'Week override (testing)'
+        required: false
+
+concurrency:
+  group: live-poll
+  cancel-in-progress: true
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - name: Poll stats endpoint every 60s
+        env:
+          SECRET: ${{ secrets.INGEST_SECRET }}
+          MINUTES: ${{ github.event.inputs.minutes || '59' }}
+          SEASON: ${{ github.event.inputs.season }}
+          WEEK: ${{ github.event.inputs.week }}
+        run: |
+          url="https://reetoball.vercel.app/api/ingest/stats"
+          if [ -n "$SEASON" ] && [ -n "$WEEK" ]; then
+            url="$url?season=$SEASON&week=$WEEK"
+          fi
+          end=$((SECONDS + MINUTES * 60))
+          n=0
+          while [ "$SECONDS" -lt "$end" ]; do
+            code=$(curl -s -o /tmp/o.json -w "%{http_code}" \
+              -H "Authorization: Bearer $SECRET" "$url")
+            n=$((n + 1))
+            echo "$(date -u +%H:%M:%S) [$n] HTTP $code $(cat /tmp/o.json)"
+            if [ "$code" != "200" ]; then echo "::warning::non-200 ($code)"; fi
+            [ "$SECONDS" -lt "$end" ] && sleep 60
+          done
+          echo "done — $n polls"
